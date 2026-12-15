@@ -12,8 +12,8 @@ No install, no account and no upload. Everything runs locally in your browser.
 
 | Version | Best for | Download |
 | --- | --- | --- |
-| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/index.html) |
-| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
+| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/index.html) |
+| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
 
 
 ## Quick start (web page)
