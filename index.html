@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MIDI to ArduPilot tune (MML)</title>
+<style>
+body{font:15px system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#222}
+h1{font-size:1.3rem} label{display:block;margin:.6rem 0 .2rem;font-weight:600}
+input,select,button,textarea{font:inherit;padding:.4rem}
+textarea{width:100%;box-sizing:border-box;height:8rem;font-family:Consolas,monospace}
+.row{display:flex;gap:1rem;flex-wrap:wrap}.row>div{flex:1;min-width:150px}
+button{cursor:pointer;margin-right:.5rem} #info{color:#555;margin:.5rem 0}
+.warn{color:#b00020;font-weight:600}
+</style></head><body>
+<h1>MIDI to ArduPilot tune (MML)</h1>
+<p>Runs entirely in your browser; nothing is uploaded. Output is the QBasic/GW-BASIC <code>PLAY</code> format used by the
+<a href="https://firmware.ardupilot.org/Tools/ToneTester/" target="_blank">ArduPilot ToneTester</a>.</p>
+<label>1. Choose a .mid file</label><input type="file" id="file" accept=".mid,.midi">
+<div id="info"></div>
+<div class="row">
+ <div><label>Track</label><select id="track"></select></div>
+ <div><label>Tempo (BPM, 32-255)</label><input id="bpm" type="number" min="32" max="255" style="width:100%"></div>
+ <div><label>Timing grid</label><select id="grid"><option value="16">1/16 notes</option><option value="32">1/32 notes</option></select></div>
+ <div><label>Octave shift</label><input id="shift" type="number" value="0" min="-4" max="4" style="width:100%"></div>
+</div>
+<label><input type="checkbox" id="drums"> Include drum channel</label>
+<label>Max notes (0 = all)</label><input id="maxn" type="number" value="0" min="0">
+<label>2. MML output</label>
+<textarea id="out" readonly></textarea>
+<div id="count"></div>
+<p><button id="copy">Copy</button><button id="play">Preview</button><button id="stop">Stop</button></p>
+<script>
+function parseMidi(buf) {
+  const d = new DataView(buf); let p = 0;
+  const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(d.getUint8(p++)); return s; };
+  if (str(4) !== 'MThd') throw new Error('Not a MIDI file');
+  p += 4; const fmt = d.getUint16(p); p += 2; const ntr = d.getUint16(p); p += 2; const div = d.getUint16(p); p += 2;
+  if (div & 0x8000) throw new Error('SMPTE time division is not supported');
+  const tempos = [{ tick: 0, tempo: 500000 }], tracks = [];
+  for (let t = 0; t < ntr; t++) {
+    if (str(4) !== 'MTrk') throw new Error('Bad track header');
+    const len = d.getUint32(p); p += 4; const end = p + len;
+    let tick = 0, run = 0, name = '', notes = [], open = {};
+    const vlq = () => { let v = 0, b; do { b = d.getUint8(p++); v = (v << 7) | (b & 127); } while (b & 128); return v; };
+    while (p < end) {
+      tick += vlq(); let st = d.getUint8(p);
+      if (st === 0xFF) {
+        p++; const type = d.getUint8(p++); const l = vlq();
+        if (type === 0x51) tempos.push({ tick, tempo: (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2) });
+        else if (type === 0x03) { name = ''; for (let i = 0; i < l; i++) name += String.fromCharCode(d.getUint8(p + i)); }
+        p += l; continue;
+      }
+      if (st === 0xF0 || st === 0xF7) { p++; p += vlq(); continue; }
+      if (st & 0x80) { run = st; p++; } else st = run;
+      const hi = st & 0xF0, ch = st & 15;
+      const a = d.getUint8(p++); const b = (hi === 0xC0 || hi === 0xD0) ? 0 : d.getUint8(p++);
+      const key = ch * 128 + a;
+      if (hi === 0x90 && b > 0) { if (open[key] !== undefined) notes.push({ ch, note: a, s: open[key], e: tick }); open[key] = tick; }
+      else if (hi === 0x80 || (hi === 0x90 && b === 0)) { if (open[key] !== undefined) { notes.push({ ch, note: a, s: open[key], e: tick }); delete open[key]; } }
+    }
+    p = end; tracks.push({ name, notes });
+  }
+  tempos.sort((x, y) => x.tick - y.tick);
+  // tempo at tick 0 = last tempo event with tick 0 (or default)
+  const t0 = tempos.filter(x => x.tick === 0).pop().tempo;
+  const map = [{ tick: 0, tempo: t0 }, ...tempos.filter(x => x.tick > 0)];
+  let sec = 0; map[0].sec = 0;
+  for (let i = 1; i < map.length; i++) { sec += (map[i].tick - map[i - 1].tick) * map[i - 1].tempo / 1e6 / div; map[i].sec = sec; }
+  const toSec = tk => { let i = map.length - 1; while (map[i].tick > tk) i--; return map[i].sec + (tk - map[i].tick) * map[i].tempo / 1e6 / div; };
+  tracks.forEach(t => t.notes.forEach(n => { n.s = toSec(n.s); n.e = toSec(n.e); }));
+  return { tracks, bpm: 60e6 / t0 };
+}
+function pickNotes(m, trackIdx, drums) {
+  let all = [];
+  m.tracks.forEach((t, i) => { if (trackIdx === 'all' || trackIdx === i) all = all.concat(t.notes); });
+  if (!drums) all = all.filter(n => n.ch !== 9);
+  return all.sort((a, b) => a.s - b.s || b.note - a.note);
+}
+function makeMono(notes) {
+  const out = [];
+  for (const n of notes) {
+    const o = { s: n.s, e: n.e, note: n.note };
+    const last = out[out.length - 1];
+    if (last && o.s < last.e) {
+      if (Math.abs(o.s - last.s) < 1e-3) { if (o.note > last.note) out[out.length - 1] = o; continue; }
+      last.e = o.s;
+    }
+    out.push(o);
+  }
+  return out;
+}
+const NAMES = ['C','C+','D','D+','E','F','F+','G','G+','A','A+','B'];
+function lengthTable(grid) {
+  const tab = [];
+  for (const n of [1, 2, 4, 8, 16, 32]) {
+    const u = grid / n;
+    if (u >= 1 && Number.isInteger(u)) tab.push([u, String(n)]);
+    if (Number.isInteger(u * 1.5) && u * 1.5 >= 1) tab.push([u * 1.5, n + '.']);
+  }
+  tab.sort((a, b) => b[0] - a[0]); return tab;
+}
+function split(u, tab) { const r = []; while (u > 0) { for (const [x, s] of tab) if (x <= u) { r.push(s); u -= x; break; } } return r; }
+function toMml(notes, bpm, grid, shift) {
+  const unit = (60 / bpm) * 4 / grid, tab = lengthTable(grid);
+  let out = 'MFT' + Math.round(bpm), pos = 0, cur = null;
+  for (const n of notes) {
+    let su = Math.round(n.s / unit), eu = Math.round(n.e / unit);
+    if (eu <= su) eu = su + 1;
+    if (su > pos) out += split(su - pos, tab).map(x => 'P' + x).join(''); else su = pos;
+    let o = Math.max(0, Math.min(6, Math.floor(n.note / 12) - 2 + shift));
+    if (o !== cur) { out += 'O' + o; cur = o; }
+    out += split(eu - su, tab).map(x => NAMES[n.note % 12] + x).join('');
+    pos = eu;
+  }
+  return out;
+}
+if (false && typeof module !== 'undefined') module.exports = { parseMidi, pickNotes, makeMono, toMml };
+
+let midi=null,ctx=null,timers=[];
+const $=id=>document.getElementById(id);
+function refresh(){
+  if(!midi)return;
+  const t=$('track').value==='all'?'all':+$('track').value;
+  let notes=makeMono(pickNotes(midi,t,$('drums').checked));
+  const mx=+$('maxn').value; if(mx>0)notes=notes.slice(0,mx);
+  let bpm=+$('bpm').value||midi.bpm; bpm=Math.max(32,Math.min(255,bpm)); $('bpm').value=Math.round(bpm);
+  const s=toMml(notes,bpm,+$('grid').value,+$('shift').value);
+  $('out').value=s; window._notes=notes; window._bpm=bpm;
+  $('count').innerHTML=s.length+' characters, '+notes.length+' notes'+(notes.length?'':' <span class="warn">(no notes on this track; try another)</span>');
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  try{ midi=parseMidi(await f.arrayBuffer()); }catch(x){ $('info').innerHTML='<span class="warn">'+x.message+'</span>'; return; }
+  $('info').textContent=f.name+': '+midi.tracks.length+' track(s), tempo '+Math.round(midi.bpm)+' BPM';
+  const sel=$('track'); sel.innerHTML='<option value="all">All tracks (highest note wins)</option>';
+  midi.tracks.forEach((t,i)=>{ if(t.notes.length) sel.innerHTML+='<option value="'+i+'">'+i+': '+(t.name||'(unnamed)').replace(/</g,'&lt;')+' ('+t.notes.length+' notes)</option>'; });
+  $('bpm').value=Math.round(midi.bpm); refresh();
+};
+['track','bpm','grid','shift','drums','maxn'].forEach(i=>$(i).oninput=refresh);
+$('copy').onclick=()=>{ $('out').select(); try{document.execCommand('copy');}catch(e){} navigator.clipboard&&navigator.clipboard.writeText($('out').value); };
+function stop(){ timers.forEach(clearTimeout); timers=[]; if(ctx){ctx.close();ctx=null;} }
+$('stop').onclick=stop;
+$('play').onclick=()=>{
+  stop(); if(!window._notes)return; ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const t0=ctx.currentTime+.1, k=60/window._bpm/(60/window._bpm); // notes already in seconds of original tempo
+  const scale=1; // preview at the file's own timing
+  window._notes.forEach(n=>{
+    const o=ctx.createOscillator(),g=ctx.createGain(); o.type='square'; o.frequency.value=440*Math.pow(2,(n.note+12*(+$('shift').value)-69)/12);
+    g.gain.value=.08; o.connect(g); g.connect(ctx.destination); o.start(t0+n.s); o.stop(t0+Math.max(n.e-.01,n.s+.02));
+  });
+};
+</script></body></html>
