@@ -7,7 +7,7 @@ input,select,button,textarea{font:inherit;padding:.4rem}
 textarea{width:100%;box-sizing:border-box;height:8rem;font-family:Consolas,monospace}
 .row{display:flex;gap:1rem;flex-wrap:wrap}.row>div{flex:1;min-width:150px}
 button{cursor:pointer;margin-right:.5rem} #info{color:#555;margin:.5rem 0}
-.warn{color:#b00020;font-weight:600}
+.warn{color:#b00020;font-weight:600}.ok{color:#1b6e2d}
 </style></head><body>
 <h1>MIDI to ArduPilot tune (MML)</h1>
 <p>Runs entirely in your browser; nothing is uploaded. Output is the QBasic/GW-BASIC <code>PLAY</code> format used by the
@@ -16,7 +16,7 @@ button{cursor:pointer;margin-right:.5rem} #info{color:#555;margin:.5rem 0}
 <div id="info"></div>
 <div class="row">
  <div><label>Track</label><select id="track"></select></div>
- <div><label>Tempo (BPM, 32-255)</label><input id="bpm" type="number" min="32" max="255" style="width:100%"></div>
+ <div><label>Tempo (BPM, 32-255; sets speed)</label><input id="bpm" type="number" min="32" max="255" style="width:100%"></div>
  <div><label>Timing grid</label><select id="grid"><option value="16">1/16 notes</option><option value="32">1/32 notes</option></select></div>
  <div><label>Octave shift</label><input id="shift" type="number" value="0" min="-4" max="4" style="width:100%"></div>
 </div>
@@ -24,16 +24,16 @@ button{cursor:pointer;margin-right:.5rem} #info{color:#555;margin:.5rem 0}
 <label>Max notes (0 = all)</label><input id="maxn" type="number" value="0" min="0">
 <label>2. MML output</label>
 <textarea id="out" readonly></textarea>
-<div id="count"></div>
+<div id="count"></div><div id="check"></div>
 <p><button id="copy">Copy</button><button id="play">Preview</button><button id="stop">Stop</button></p>
 <script>
 function parseMidi(buf) {
   const d = new DataView(buf); let p = 0;
   const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(d.getUint8(p++)); return s; };
   if (str(4) !== 'MThd') throw new Error('Not a MIDI file');
-  p += 4; const fmt = d.getUint16(p); p += 2; const ntr = d.getUint16(p); p += 2; const div = d.getUint16(p); p += 2;
+  p += 4; const ntr = (p += 2, d.getUint16(p)); p += 2; const div = d.getUint16(p); p += 2;
   if (div & 0x8000) throw new Error('SMPTE time division is not supported');
-  const tempos = [{ tick: 0, tempo: 500000 }], tracks = [];
+  const tempos = [], tracks = [];
   for (let t = 0; t < ntr; t++) {
     if (str(4) !== 'MTrk') throw new Error('Bad track header');
     const len = d.getUint32(p); p += 4; const end = p + len;
@@ -52,20 +52,15 @@ function parseMidi(buf) {
       const hi = st & 0xF0, ch = st & 15;
       const a = d.getUint8(p++); const b = (hi === 0xC0 || hi === 0xD0) ? 0 : d.getUint8(p++);
       const key = ch * 128 + a;
-      if (hi === 0x90 && b > 0) { if (open[key] !== undefined) notes.push({ ch, note: a, s: open[key], e: tick }); open[key] = tick; }
-      else if (hi === 0x80 || (hi === 0x90 && b === 0)) { if (open[key] !== undefined) { notes.push({ ch, note: a, s: open[key], e: tick }); delete open[key]; } }
+      if (hi === 0x90 && b > 0) { if (open[key] !== undefined) notes.push({ ch, note: a, s: open[key] / div, e: tick / div }); open[key] = tick; }
+      else if (hi === 0x80 || (hi === 0x90 && b === 0)) { if (open[key] !== undefined) { notes.push({ ch, note: a, s: open[key] / div, e: tick / div }); delete open[key]; } }
     }
-    p = end; tracks.push({ name, notes });
+    p = end; tracks.push({ name, notes });   // note times are in quarter-note BEATS
   }
-  tempos.sort((x, y) => x.tick - y.tick);
-  // tempo at tick 0 = last tempo event with tick 0 (or default)
-  const t0 = tempos.filter(x => x.tick === 0).pop().tempo;
-  const map = [{ tick: 0, tempo: t0 }, ...tempos.filter(x => x.tick > 0)];
-  let sec = 0; map[0].sec = 0;
-  for (let i = 1; i < map.length; i++) { sec += (map[i].tick - map[i - 1].tick) * map[i - 1].tempo / 1e6 / div; map[i].sec = sec; }
-  const toSec = tk => { let i = map.length - 1; while (map[i].tick > tk) i--; return map[i].sec + (tk - map[i].tick) * map[i].tempo / 1e6 / div; };
-  tracks.forEach(t => t.notes.forEach(n => { n.s = toSec(n.s); n.e = toSec(n.e); }));
-  return { tracks, bpm: 60e6 / t0 };
+  const t0 = tempos.filter(x => x.tick === 0).pop();
+  const first = t0 ? t0.tempo : (tempos.length ? tempos.sort((a, b) => a.tick - b.tick)[0].tempo : 500000);
+  const distinct = new Set(tempos.map(x => x.tempo)); if (!t0 && !tempos.length) distinct.add(500000);
+  return { tracks, bpm: 60e6 / first, tempoChanges: distinct.size > 1 };
 }
 function pickNotes(m, trackIdx, drums) {
   let all = [];
@@ -87,43 +82,96 @@ function makeMono(notes) {
   return out;
 }
 const NAMES = ['C','C+','D','D+','E','F','F+','G','G+','A','A+','B'];
+// ArduPilot plays a dotted note ~u/16 units short in normal (MN) mode, so we track real elapsed time.
 function lengthTable(grid) {
   const tab = [];
   for (const n of [1, 2, 4, 8, 16, 32]) {
     const u = grid / n;
-    if (u >= 1 && Number.isInteger(u)) tab.push([u, String(n)]);
-    if (Number.isInteger(u * 1.5) && u * 1.5 >= 1) tab.push([u * 1.5, n + '.']);
+    if (u >= 1 && Number.isInteger(u)) tab.push({ u, n, dots: 0, act: u });
+    if (Number.isInteger(u * 1.5) && u * 1.5 >= 1) tab.push({ u: u * 1.5, n, dots: 1, act: u * 1.5 - u / 16 });
   }
-  tab.sort((a, b) => b[0] - a[0]); return tab;
+  tab.sort((a, b) => b.u - a.u); return tab;
 }
-function split(u, tab) { const r = []; while (u > 0) { for (const [x, s] of tab) if (x <= u) { r.push(s); u -= x; break; } } return r; }
+function split(units, tab) { const r = []; while (units > 0) { for (const t of tab) if (t.u <= units) { r.push(t); units -= t.u; break; } } return r; }
+function clampTempo(b) { return Math.max(32, Math.min(255, Math.round(b))); }
+// notes are in quarter-note beats. Tune is written at integer tempo T; rhythm is quantized on the beat grid.
 function toMml(notes, bpm, grid, shift) {
-  const unit = (60 / bpm) * 4 / grid, tab = lengthTable(grid);
-  let out = 'MFT' + Math.round(bpm), pos = 0, cur = null;
+  const T = clampTempo(bpm), tab = lengthTable(grid), items = [];
+  let act = 0;
   for (const n of notes) {
-    let su = Math.round(n.s / unit), eu = Math.round(n.e / unit);
+    let su = Math.round(n.s * grid / 4), eu = Math.round(n.e * grid / 4);
     if (eu <= su) eu = su + 1;
-    if (su > pos) out += split(su - pos, tab).map(x => 'P' + x).join(''); else su = pos;
-    let o = Math.max(0, Math.min(6, Math.floor(n.note / 12) - 2 + shift));
-    if (o !== cur) { out += 'O' + o; cur = o; }
-    out += split(eu - su, tab).map(x => NAMES[n.note % 12] + x).join('');
-    pos = eu;
+    const r = Math.round(su - act);
+    if (r > 0) { for (const t of split(r, tab)) { items.push({ rest: true, t }); } act += r; }
+    const d = Math.max(1, Math.round(eu - act));
+    const o = Math.max(0, Math.min(6, Math.floor(n.note / 12) - 3 + shift));  // ArduPilot: O2 holds middle C
+    for (const t of split(d, tab)) { items.push({ rest: false, t, o, name: NAMES[n.note % 12] }); act += t.act; }
+  }
+  // choose the most common note length as default L so it can be omitted
+  const cnt = {}; items.forEach(i => { if (!i.rest) cnt[i.t.n] = (cnt[i.t.n] || 0) + 1; });
+  let L = 4, best = -1; for (const k in cnt) if (cnt[k] > best) { best = cnt[k]; L = +k; }
+  let out = 'T' + T + (L !== 4 ? 'L' + L : ''), cur = null;
+  for (const i of items) {
+    const dots = '.'.repeat(i.t.dots);
+    if (i.rest) { out += 'P' + i.t.n + dots; continue; }   // P with no number would be a whole rest
+    if (i.o !== cur) { out += 'O' + i.o; cur = i.o; }
+    out += i.name + (i.t.n === L ? '' : i.t.n) + dots;
   }
   return out;
 }
-if (false && typeof module !== 'undefined') module.exports = { parseMidi, pickNotes, makeMono, toMml };
+// Re-implementation of ArduPilot's MMLPlayer rules (libraries/AP_Notify/MMLPlayer.cpp) for the subset we emit.
+function simulateMml(s) {
+  let i = 0, tempo = 120, L = 4, O = 4, mode = 'N', t = 0; const ev = [];
+  const num = () => { let v = 0, any = false; while (i < s.length && s[i] >= '0' && s[i] <= '9') { v = Math.min(65535, v * 10 + +s[i++]); any = true; } return any ? v : 0; };
+  const dots = () => { let k = 0; while (s[i] === '.') { k++; i++; } return k; };
+  const tab = { A: 9, B: 11, C: 0, D: 2, E: 4, F: 5, G: 7 };
+  while (i < s.length) {
+    const c = s[i++];
+    if (c === 'M') { const m = s[i++]; if ('NLS'.includes(m)) mode = m; }
+    else if (c === 'T') { const v = num(); if (v < 32 || v > 255) break; tempo = v; }
+    else if (c === 'L') { L = num(); if (!L) break; }
+    else if (c === 'O') O = Math.min(num(), 6);
+    else if (c === '<') { if (O > 0) O--; } else if (c === '>') { if (O < 6) O++; }
+    else if (c === 'P' || c === 'R') {
+      let n = num() || 1, p = 240 / tempo / n, ext = p / 2; let k = dots(); while (k--) { p += ext; ext /= 2; } t += p;
+    } else if (tab[c] !== undefined) {
+      let note = tab[c] + O * 12 + 1;
+      if (s[i] === '#' || s[i] === '+') { if (note < 84) note++; i++; } else if (s[i] === '-') { if (note > 1) note--; i++; }
+      const n = num() || L; let p = 240 / tempo / n;
+      const sil = mode === 'N' ? p / 8 : mode === 'S' ? p / 4 : 0; p -= sil;
+      let ext = p / 2, k = dots(); while (k--) { p += ext; ext /= 2; }
+      ev.push({ t, d: p, f: 880 * Math.pow(2, (note - 46) / 12) }); t += p + sil;
+    } else break;
+  }
+  return { events: ev, total: t };
+}
+// Compare what the firmware will play with the MIDI: worst note-start error in ms.
+function timingCheck(mml, notes, bpm) {
+  const sim = simulateMml(mml), T = clampTempo(bpm); let worst = 0, sum = 0;
+  for (const n of notes) {
+    const ideal = n.s * 60 / T; let best = 1e9;
+    for (const e of sim.events) best = Math.min(best, Math.abs(e.t - ideal));
+    worst = Math.max(worst, best); sum += best;
+  }
+  return { worstMs: Math.round(worst * 1000), avgMs: Math.round(sum / Math.max(1, notes.length) * 1000), seconds: sim.total };
+}
+if (false && typeof module !== 'undefined') module.exports = { parseMidi, pickNotes, makeMono, toMml, simulateMml, timingCheck };
 
-let midi=null,ctx=null,timers=[];
-const $=id=>document.getElementById(id);
+let midi=null,ctx=null;
+const $=id=>document.getElementById(id), LIMIT=99;
 function refresh(){
   if(!midi)return;
   const t=$('track').value==='all'?'all':+$('track').value;
   let notes=makeMono(pickNotes(midi,t,$('drums').checked));
   const mx=+$('maxn').value; if(mx>0)notes=notes.slice(0,mx);
-  let bpm=+$('bpm').value||midi.bpm; bpm=Math.max(32,Math.min(255,bpm)); $('bpm').value=Math.round(bpm);
+  let bpm=clampTempo(+$('bpm').value||midi.bpm); $('bpm').value=bpm;
   const s=toMml(notes,bpm,+$('grid').value,+$('shift').value);
-  $('out').value=s; window._notes=notes; window._bpm=bpm;
-  $('count').innerHTML=s.length+' characters, '+notes.length+' notes'+(notes.length?'':' <span class="warn">(no notes on this track; try another)</span>');
+  $('out').value=s; window._mml=s;
+  $('count').innerHTML=s.length+' characters, '+notes.length+' notes'+(notes.length?'':' <span class="warn">(no notes on this track; try another)</span>')
+    +(s.length>LIMIT?'<br><span class="warn">Longer than '+LIMIT+' characters: ArduPilot stores only the first 99, so the tune will be cut off. Lower "Max notes" or pick a shorter track.</span>':'');
+  const c=timingCheck(s,notes,bpm);
+  $('check').innerHTML='Timing check (firmware rules vs. MIDI): worst note start off by <b>'+c.worstMs+' ms</b>, average '+c.avgMs+' ms. Try a 1/32 grid if the worst value is large.'
+    +(midi.tempoChanges?'<br><span class="warn">This file changes tempo; it is converted at one constant tempo.</span>':'');
 }
 $('file').onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
@@ -131,19 +179,19 @@ $('file').onchange=async e=>{
   $('info').textContent=f.name+': '+midi.tracks.length+' track(s), tempo '+Math.round(midi.bpm)+' BPM';
   const sel=$('track'); sel.innerHTML='<option value="all">All tracks (highest note wins)</option>';
   midi.tracks.forEach((t,i)=>{ if(t.notes.length) sel.innerHTML+='<option value="'+i+'">'+i+': '+(t.name||'(unnamed)').replace(/</g,'&lt;')+' ('+t.notes.length+' notes)</option>'; });
-  $('bpm').value=Math.round(midi.bpm); refresh();
+  $('bpm').value=clampTempo(midi.bpm); refresh();
 };
 ['track','bpm','grid','shift','drums','maxn'].forEach(i=>$(i).oninput=refresh);
 $('copy').onclick=()=>{ $('out').select(); try{document.execCommand('copy');}catch(e){} navigator.clipboard&&navigator.clipboard.writeText($('out').value); };
-function stop(){ timers.forEach(clearTimeout); timers=[]; if(ctx){ctx.close();ctx=null;} }
+function stop(){ if(ctx){ctx.close();ctx=null;} }
 $('stop').onclick=stop;
+// Preview plays the generated MML using ArduPilot's own timing rules, so it matches the tester.
 $('play').onclick=()=>{
-  stop(); if(!window._notes)return; ctx=new (window.AudioContext||window.webkitAudioContext)();
-  const t0=ctx.currentTime+.1, k=60/window._bpm/(60/window._bpm); // notes already in seconds of original tempo
-  const scale=1; // preview at the file's own timing
-  window._notes.forEach(n=>{
-    const o=ctx.createOscillator(),g=ctx.createGain(); o.type='square'; o.frequency.value=440*Math.pow(2,(n.note+12*(+$('shift').value)-69)/12);
-    g.gain.value=.08; o.connect(g); g.connect(ctx.destination); o.start(t0+n.s); o.stop(t0+Math.max(n.e-.01,n.s+.02));
+  stop(); if(!window._mml)return; ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const t0=ctx.currentTime+.1;
+  simulateMml(window._mml.slice(0,LIMIT)).events.forEach(n=>{
+    const o=ctx.createOscillator(),g=ctx.createGain(); o.type='square'; o.frequency.value=n.f;
+    g.gain.value=.08; o.connect(g); g.connect(ctx.destination); o.start(t0+n.t); o.stop(t0+n.t+n.d);
   });
 };
 </script></body></html>

@@ -7,34 +7,35 @@ import argparse, sys
 import mido
 
 NAMES = ['C','C+','D','D+','E','F','F+','G','G+','A','A+','B']
+TUNE_LIMIT = 99   # ArduPilot copies the tune into a 100-byte buffer
+
 
 def load_notes(path, track, include_drums):
+    """Return (notes, bpm). Note times are in quarter-note beats."""
     mid = mido.MidiFile(path)
-    tracks = [mid.tracks[track]] if track is not None else mid.tracks
-    sub = mido.MidiFile(ticks_per_beat=mid.ticks_per_beat)
-    # merge selected tracks plus tempo info from track 0 so seconds are right
-    keep = list(tracks)
-    if mid.type == 1 and mid.tracks[0] not in keep:
-        keep.append(mid.tracks[0])
-    merged = mido.merge_tracks(keep)
-    t = 0.0; tempo = 500000; ticks = 0
-    active = {}; notes = []
+    tpb = mid.ticks_per_beat
     first_tempo = None
-    for msg in merged:
-        t += mido.tick2second(msg.time, mid.ticks_per_beat, tempo)
-        if msg.type == 'set_tempo':
-            tempo = msg.tempo
-            if first_tempo is None: first_tempo = tempo
-            continue
-        if msg.type not in ('note_on', 'note_off'): continue
-        if hasattr(msg, 'channel') and msg.channel == 9 and not include_drums: continue
-        key = (msg.channel, msg.note)
-        if msg.type == 'note_on' and msg.velocity > 0:
-            active[key] = t
-        elif key in active:
-            notes.append([active.pop(key), t, msg.note])
-    bpm = 60_000_000 / (first_tempo or 500000)
-    return sorted(notes), bpm
+    notes, active = [], {}
+    tracks = [mid.tracks[track]] if track is not None else mid.tracks
+    for tr in mid.tracks:                      # tempo from any track
+        tick = 0
+        for m in tr:
+            tick += m.time
+            if m.type == 'set_tempo' and (first_tempo is None or tick == 0):
+                first_tempo = m.tempo
+    for tr in tracks:
+        tick = 0
+        for m in tr:
+            tick += m.time
+            if m.type not in ('note_on', 'note_off'): continue
+            if m.channel == 9 and not include_drums: continue
+            key = (m.channel, m.note)
+            if m.type == 'note_on' and m.velocity > 0:
+                active[key] = tick
+            elif key in active:
+                notes.append([active.pop(key) / tpb, tick / tpb, m.note])
+    return sorted(notes, key=lambda n: (n[0], -n[2])), 60_000_000 / (first_tempo or 500000)
+
 
 def make_mono(notes):
     out = []
@@ -47,49 +48,63 @@ def make_mono(notes):
         out.append([s, e, n])
     return out
 
+
 def length_table(grid):
+    # In normal (MN) mode ArduPilot plays a dotted note u/16 units short; "act" is the real length.
     tab = []
     for n in (1, 2, 4, 8, 16, 32):
         u = grid / n
-        if u >= 1 and u == int(u): tab.append((int(u), str(n)))
-        if u * 1.5 >= 1 and (u * 1.5) == int(u * 1.5): tab.append((int(u * 1.5), f"{n}."))
-    return sorted(set(tab), reverse=True)
+        if u >= 1 and u == int(u): tab.append((u, n, 0, u))
+        if u * 1.5 >= 1 and u * 1.5 == int(u * 1.5): tab.append((u * 1.5, n, 1, u * 1.5 - u / 16))
+    return sorted(tab, key=lambda t: -t[0])
+
 
 def split(units, tab):
     parts = []
     while units > 0:
-        for u, s in tab:
-            if u <= units:
-                parts.append(s); units -= u; break
+        for t in tab:
+            if t[0] <= units:
+                parts.append(t); units -= t[0]; break
     return parts
 
+
 def to_mml(notes, bpm, grid, oct_shift):
-    unit = (60.0 / bpm) * 4 / grid          # seconds per grid unit
+    T = max(32, min(255, round(bpm)))
     tab = length_table(grid)
-    toks = [f"MFT{int(round(bpm))}"]
-    pos = 0; cur_oct = None
+    items, act = [], 0.0
     for s, e, n in notes:
-        su, eu = round(s / unit), round(e / unit)
+        su, eu = round(s * grid / 4), round(e * grid / 4)
         if eu <= su: eu = su + 1
-        if su > pos:
-            toks += [f"P{p}" for p in split(su - pos, tab)]
-        elif su < pos: su = pos
-        octv = n // 12 - 1 - 1 + oct_shift   # midi 60 -> O3 (GW-BASIC: O3 starts at middle C)
-        octv = max(0, min(6, octv))
-        if octv != cur_oct:
-            toks.append(f"O{octv}"); cur_oct = octv
-        name = NAMES[n % 12]
-        toks += [f"{name}{p}" for p in split(eu - su, tab)]
-        pos = eu
-    return "".join(toks)
+        r = round(su - act)
+        if r > 0:
+            items += [(True, t, None, None) for t in split(r, tab)]; act += r
+        d = max(1, round(eu - act))
+        octv = max(0, min(6, n // 12 - 3 + oct_shift))   # ArduPilot: O2 holds middle C
+        for t in split(d, tab):
+            items.append((False, t, octv, NAMES[n % 12])); act += t[3]
+    counts = {}
+    for rest, t, *_ in items:
+        if not rest: counts[t[1]] = counts.get(t[1], 0) + 1
+    L = max(counts, key=counts.get) if counts else 4
+    out = f"T{T}" + (f"L{L}" if L != 4 else "")
+    cur = None
+    for rest, t, o, name in items:
+        dots = "." * t[2]
+        if rest:
+            out += f"P{t[1]}{dots}"             # bare P would be a whole rest
+            continue
+        if o != cur: out += f"O{o}"; cur = o
+        out += name + ("" if t[1] == L else str(t[1])) + dots
+    return out
+
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("midi"); a.add_argument("--track", type=int)
-    a.add_argument("--tempo", type=float, help="override BPM (ArduPilot allows T32-T255)")
+    a.add_argument("--tempo", type=float, help="tempo in BPM (ArduPilot allows T32-T255); changes playback speed")
     a.add_argument("--grid", type=int, default=16, choices=(16, 32))
     a.add_argument("--octave-shift", type=int, default=0)
-    a.add_argument("--max-chars", type=int, default=0)
+    a.add_argument("--max-chars", type=int, default=TUNE_LIMIT)
     a.add_argument("--drums", action="store_true")
     a.add_argument("--list", action="store_true")
     a = a.parse_args()
@@ -100,9 +115,9 @@ if __name__ == "__main__":
     notes, bpm = load_notes(a.midi, a.track, a.drums)
     notes = make_mono(notes)
     bpm = a.tempo or bpm
-    if not 32 <= bpm <= 255: bpm = max(32, min(255, bpm)); print(f"# tempo clamped to {bpm}", file=sys.stderr)
+    if not 32 <= round(bpm) <= 255: print(f"# tempo clamped into 32-255 (was {bpm:.0f})", file=sys.stderr)
     mml = to_mml(notes, bpm, a.grid, a.octave_shift)
     print(mml)
     print(f"# {len(mml)} chars, {len(notes)} notes", file=sys.stderr)
     if a.max_chars and len(mml) > a.max_chars:
-        print(f"# WARNING: longer than {a.max_chars} chars", file=sys.stderr)
+        print(f"# WARNING: longer than {a.max_chars} chars; ArduPilot will cut the tune off", file=sys.stderr)

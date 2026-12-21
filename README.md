@@ -4,7 +4,7 @@ Convert a MIDI file into the QBasic/GW-BASIC `PLAY` (MML) format used by ArduPil
 
 ## Use it online
 
-**[Open the live page](https://undermoistmoss.github.io/MIDI-to-ArduPilot-tune/)**
+**[Open the live page](https://YOUR-USERNAME.github.io/midi-to-ardupilot-tune/)**
 
 No install, no account and no upload. Everything runs locally in your browser.
 
@@ -12,9 +12,10 @@ No install, no account and no upload. Everything runs locally in your browser.
 
 | Version | Best for | Download |
 | --- | --- | --- |
-| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/index.html) |
-| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
+| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/index.html) |
+| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
 
+If a link doesn't start a download, right-click it and choose **Save link as...**. You can also open the file in the repo and use the download button.
 
 ## Quick start (web page)
 
@@ -26,22 +27,23 @@ No install, no account and no upload. Everything runs locally in your browser.
 Example output:
 
 ```
-MFT140O3C4D4E4F4.G8O4C2
+MFT140O2CDEF.G8O3C2
 ```
 
-This means: tempo 140, octave 3, then C, D, E, a dotted F, a short G, then C in octave 4.
+This means: tempo 140, octave 2 (which holds middle C on ArduPilot), then C, D, E and a dotted F as quarter notes (4 is the default length), a short G, then C in octave 3.
 
 ### Page options
 
 | Option | Description |
 | --- | --- |
 | Track | Which MIDI track to convert, or all tracks (highest note wins) |
-| Tempo | Override the tempo (ArduPilot accepts 32-255 BPM) |
+| Tempo | The tune's tempo and playback speed (ArduPilot accepts 32-255 BPM) |
 | Timing grid | Round note timing to 1/16 or 1/32 notes |
 | Octave shift | Move the whole tune up or down by whole octaves |
 | Include drum channel | Off by default |
 | Max notes | Truncate the tune to the first N notes (0 = all) |
-| Preview | Plays a rough square-wave version in the browser |
+| Preview | Plays the generated MML in the browser using ArduPilot's own timing rules, so it should match the ToneTester |
+| Timing check | Shows how far the firmware's timing ends up from the MIDI (worst and average note start) |
 
 ## Quick start (Python script)
 
@@ -59,10 +61,10 @@ python midi2mml.py song.mid --track 1     # convert one track
 | --- | --- |
 | `--list` | List the tracks in the file and exit |
 | `--track N` | Convert only track N (default: all tracks) |
-| `--tempo BPM` | Override the tempo (32-255) |
+| `--tempo BPM` | Tempo and playback speed (32-255) |
 | `--grid 16\|32` | Timing resolution (default 16) |
 | `--octave-shift N` | Shift the whole tune by N octaves |
-| `--max-chars N` | Warn if the output is longer than N characters |
+| `--max-chars N` | Warn if the output is longer than N characters (default 99) |
 | `--drums` | Include the drum channel |
 
 The MML is printed to standard output, and a summary goes to standard error. To save it to a file, use `python midi2mml.py song.mid --track 1 > tune.txt`.
@@ -71,16 +73,16 @@ The MML is printed to standard output, and a summary goes to standard error. To 
 
 - **Parsing:** pairs note-on and note-off events and uses the MIDI tempo map to convert ticks to seconds.
 - **Monophonic reduction:** the buzzer plays one note at a time. For chords the highest note is kept, and a new note cuts off the previous one.
-- **Quantizing:** note starts and ends are rounded to the chosen grid. Gaps become rests (`P`).
-- **Output:** durations become MML lengths (`1`, `2`, `4`, `8`, `16`, `32`, with dotted variants). Durations that do not fit one length are split into several notes. Sharps are written with `+`. Octaves are written only when they change.
+- **Quantizing:** note starts and ends are measured in beats and rounded to the chosen grid, then written at one integer tempo so the rhythm stays aligned. Gaps become rests (`P`). Because ArduPilot plays dotted notes slightly short, the converter tracks the real elapsed time and corrects for it, so timing errors stay under half a grid step instead of building up.
+- **Output:** the most common note length becomes the default `L` so it can be left out, saving characters. Durations become MML lengths (`1`, `2`, `4`, `8`, `16`, `32`, with dotted variants). Durations that do not fit one length are split into several notes. Sharps are written with `+`. Octaves are written only when they change.
 
 ## Notes and limitations
 
-- **Octave:** MIDI middle C (note 60) maps to `O3`, following the GW-BASIC convention. If the tune sounds an octave off, use the octave shift.
-- **Range:** octaves are clamped to O0-O6.
-- **Length:** ArduPilot limits tune length, so keep it short (a hook of a few bars works best) and check the limits for how you load the tune.
+- **Octave:** ArduPilot numbers octaves differently from GW-BASIC. MIDI middle C (note 60) is `O2`, and `O2A` is 440 Hz. Use the octave shift if a tune sits too high or low.
+- **Range:** octaves are clamped to O0-O6 (about 65 Hz to 3.9 kHz).
+- **Length:** ArduPilot keeps only the first 99 characters of a tune. The page and script warn when you go over. Keep it to a short hook, or use Max notes.
+- **Timing:** triplets, swing and other off-grid rhythms get rounded to the grid. Try the 1/32 grid and watch the timing check. The file's tempo changes are ignored and it is converted at a single tempo.
 - **Ties:** MML has no tie symbol, so long notes that do not fit one length are re-articulated.
-- **Preview:** the web preview uses the MIDI file's own timing and ignores the tempo override. Use the ToneTester as the real check.
 - **Time format:** MIDI files that use SMPTE time division are not supported.
 
 ## Repository contents
@@ -90,3 +92,7 @@ The MML is printed to standard output, and a summary goes to standard error. To 
 | `index.html` | The converter web page (also served as the live page) |
 | `midi2mml.py` | The command-line converter |
 | `README.md` | This file |
+
+## License
+
+Add a license of your choice (for example MIT) before publishing.
