@@ -4,7 +4,7 @@ Convert a MIDI file into the QBasic/GW-BASIC `PLAY` (MML) format used by ArduPil
 
 ## Use it online
 
-**[Open the live page](https://YOUR-USERNAME.github.io/midi-to-ardupilot-tune/)**
+**[Open the live page](https://undermoistmoss.github.io/MIDI-to-ArduPilot-tune/)**
 
 No install, no account and no upload. Everything runs locally in your browser.
 
@@ -12,8 +12,8 @@ No install, no account and no upload. Everything runs locally in your browser.
 
 | Version | Best for | Download |
 | --- | --- | --- |
-| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/index.html) |
-| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/YOUR-USERNAME/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
+| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/UnderMoistMoss/midi-to-ardupilot-tune/raw/main/index.html) |
+| **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/UnderMoistMoss/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
 
 If a link doesn't start a download, right-click it and choose **Save link as...**. You can also open the file in the repo and use the download button.
 
@@ -22,7 +22,7 @@ If a link doesn't start a download, right-click it and choose **Save link as...*
 1. Open the live page, or open the downloaded `index.html` in Edge, Chrome or Firefox.
 2. Click **Choose a .mid file** and select your MIDI file.
 3. Pick the melody track from the **Track** dropdown.
-4. Copy the generated MML and paste it into the [ToneTester](https://firmware.ardupilot.org/Tools/ToneTester/) to hear it.
+4. Click the **ArduPilot ToneTester** link at the top of the page. It opens the tester with your tune already loaded. You can also copy the MML and paste it in yourself.
 
 Example output:
 
@@ -92,7 +92,3 @@ The MML is printed to standard output, and a summary goes to standard error. To 
 | `index.html` | The converter web page (also served as the live page) |
 | `midi2mml.py` | The command-line converter |
 | `README.md` | This file |
-
-## License
-
-Add a license of your choice (for example MIT) before publishing.
