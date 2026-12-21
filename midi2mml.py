@@ -68,9 +68,9 @@ def split(units, tab):
     return parts
 
 
-def to_mml(notes, bpm, grid, oct_shift):
+def to_mml(notes, bpm, grid, oct_shift, explicit=False, no_dots=False):
     T = max(32, min(255, round(bpm)))
-    tab = length_table(grid)
+    tab = [t for t in length_table(grid) if not (no_dots and t[2])]
     items, act = [], 0.0
     for s, e, n in notes:
         su, eu = round(s * grid / 4), round(e * grid / 4)
@@ -86,7 +86,8 @@ def to_mml(notes, bpm, grid, oct_shift):
     for rest, t, *_ in items:
         if not rest: counts[t[1]] = counts.get(t[1], 0) + 1
     L = max(counts, key=counts.get) if counts else 4
-    out = f"T{T}" + (f"L{L}" if L != 4 else "")
+    if explicit: L = -1   # compatibility mode: write every length
+    out = ("MFT" if explicit else "T") + str(T) + (f"L{L}" if L > 0 and L != 4 else "")
     cur = None
     for rest, t, o, name in items:
         dots = "." * t[2]
@@ -106,6 +107,8 @@ if __name__ == "__main__":
     a.add_argument("--octave-shift", type=int, default=0)
     a.add_argument("--max-chars", type=int, default=TUNE_LIMIT)
     a.add_argument("--drums", action="store_true")
+    a.add_argument("--allow-dots", action="store_true", help="use dotted notes (shorter, but they can drift out of time in the ToneTester)")
+    a.add_argument("--explicit", action="store_true", help="write every note length (longer, but closest to ToneTester-style output)")
     a.add_argument("--list", action="store_true")
     a = a.parse_args()
     if a.list:
@@ -116,7 +119,7 @@ if __name__ == "__main__":
     notes = make_mono(notes)
     bpm = a.tempo or bpm
     if not 32 <= round(bpm) <= 255: print(f"# tempo clamped into 32-255 (was {bpm:.0f})", file=sys.stderr)
-    mml = to_mml(notes, bpm, a.grid, a.octave_shift)
+    mml = to_mml(notes, bpm, a.grid, a.octave_shift, a.explicit, not a.allow_dots)
     print(mml)
     print(f"# {len(mml)} chars, {len(notes)} notes", file=sys.stderr)
     if a.max_chars and len(mml) > a.max_chars:
