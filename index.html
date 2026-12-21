@@ -21,11 +21,14 @@ button{cursor:pointer;margin-right:.5rem} #info{color:#555;margin:.5rem 0}
  <div><label>Octave shift</label><input id="shift" type="number" value="0" min="-4" max="4" style="width:100%"></div>
 </div>
 <label><input type="checkbox" id="drums"> Include drum channel</label>
+<label><input type="checkbox" id="nodots" checked> Avoid dotted notes <b>(recommended)</b></label>
+<div style="color:#555;margin:-.1rem 0 .4rem 1.5rem">Keep this on so the timing comes out correct in the ArduPilot ToneTester. Dotted notes can drift out of time there. Dotted notes are split into two plain notes instead, which makes the tune a bit longer.</div>
+<label><input type="checkbox" id="explicit"> Write every note length explicitly (longer, but closest to what the ToneTester itself produces)</label>
 <label>Max notes (0 = all)</label><input id="maxn" type="number" value="0" min="0">
 <label>2. MML output</label>
 <textarea id="out" readonly></textarea>
 <div id="count"></div><div id="check"></div>
-<p><button id="copy">Copy</button><button id="play">Preview</button><button id="stop">Stop</button></p>
+<p><button id="copy">Copy</button><button id="shorten">Shorten to 99 characters</button><button id="play">Preview</button><button id="stop">Stop</button></p>
 <script>
 function parseMidi(buf) {
   const d = new DataView(buf); let p = 0;
@@ -95,8 +98,8 @@ function lengthTable(grid) {
 function split(units, tab) { const r = []; while (units > 0) { for (const t of tab) if (t.u <= units) { r.push(t); units -= t.u; break; } } return r; }
 function clampTempo(b) { return Math.max(32, Math.min(255, Math.round(b))); }
 // notes are in quarter-note beats. Tune is written at integer tempo T; rhythm is quantized on the beat grid.
-function toMml(notes, bpm, grid, shift) {
-  const T = clampTempo(bpm), tab = lengthTable(grid), items = [];
+function toMml(notes, bpm, grid, shift, explicit, noDots) {
+  const T = clampTempo(bpm), tab = lengthTable(grid).filter(t => !(noDots && t.dots)), items = [];
   let act = 0;
   for (const n of notes) {
     let su = Math.round(n.s * grid / 4), eu = Math.round(n.e * grid / 4);
@@ -110,7 +113,8 @@ function toMml(notes, bpm, grid, shift) {
   // choose the most common note length as default L so it can be omitted
   const cnt = {}; items.forEach(i => { if (!i.rest) cnt[i.t.n] = (cnt[i.t.n] || 0) + 1; });
   let L = 4, best = -1; for (const k in cnt) if (cnt[k] > best) { best = cnt[k]; L = +k; }
-  let out = 'T' + T + (L !== 4 ? 'L' + L : ''), cur = null;
+  if (explicit) L = -1;   // compatibility mode: write every length, no default L
+  let out = (explicit ? 'MFT' : 'T') + T + (L > 0 && L !== 4 ? 'L' + L : ''), cur = null;
   for (const i of items) {
     const dots = '.'.repeat(i.t.dots);
     if (i.rest) { out += 'P' + i.t.n + dots; continue; }   // P with no number would be a whole rest
@@ -159,19 +163,33 @@ if (false && typeof module !== 'undefined') module.exports = { parseMidi, pickNo
 
 let midi=null,ctx=null;
 const $=id=>document.getElementById(id), LIMIT=99;
+function curNotes(){ const t=$('track').value==='all'?'all':+$('track').value; return makeMono(pickNotes(midi,t,$('drums').checked)); }
+function shorten(){
+  if(!midi)return;
+  const notes=curNotes(), bpm=clampTempo(+$('bpm').value||midi.bpm);
+  const f=k=>toMml(notes.slice(0,k),bpm,+$('grid').value,+$('shift').value,$('explicit').checked,$('nodots').checked).length;
+  if(f(notes.length)<=LIMIT){ $('maxn').value=0; refresh(); return; }
+  let lo=0,hi=notes.length;
+  while(lo<hi){ const m=(lo+hi+1)>>1; if(f(m)<=LIMIT) lo=m; else hi=m-1; }
+  while(lo>0&&f(lo)>LIMIT) lo--;
+  $('maxn').value=lo; refresh();
+}
+$('shorten').onclick=shorten;
 function refresh(){
   if(!midi)return;
   const t=$('track').value==='all'?'all':+$('track').value;
-  let notes=makeMono(pickNotes(midi,t,$('drums').checked));
+  let notes=curNotes(); const total=notes.length;
   const mx=+$('maxn').value; if(mx>0)notes=notes.slice(0,mx);
   let bpm=clampTempo(+$('bpm').value||midi.bpm); $('bpm').value=bpm;
-  const s=toMml(notes,bpm,+$('grid').value,+$('shift').value);
+  const s=toMml(notes,bpm,+$('grid').value,+$('shift').value,$('explicit').checked,$('nodots').checked);
   $('out').value=s; window._mml=s; $('tt').href='https://firmware.ardupilot.org/Tools/ToneTester/#'+s;
-  $('count').innerHTML=s.length+' characters, '+notes.length+' notes'+(notes.length?'':' <span class="warn">(no notes on this track; try another)</span>')
-    +(s.length>LIMIT?'<br><span class="warn">Longer than '+LIMIT+' characters: ArduPilot stores only the first 99, so the tune will be cut off. Lower "Max notes" or pick a shorter track.</span>':'');
+  const cut=mx>0&&mx<total;
+  $('count').innerHTML=s.length+' characters, '+notes.length+(cut?' of '+total:'')+' notes'+(cut?' <span class="warn">&mdash; tune is cut off at "Max notes"</span> <button onclick="$(\'maxn\').value=0;refresh()">Convert the whole file</button>':'')+(notes.length?'':' <span class="warn">(no notes on this track; try another)</span>')
+    +(s.length>LIMIT?'<br><span class="warn">Longer than '+LIMIT+' characters. The ToneTester and this preview play all of it, but ArduPilot itself keeps only the first 99 characters of a tune, so on the drone it would be cut off. Lower "Max notes" or pick a shorter track.</span>':'');
   const c=timingCheck(s,notes,bpm);
+  const dotWarn=(!$('nodots').checked&&/\./.test(s))?'<br><span class="warn">This tune uses dotted notes. Tick "Avoid dotted notes" or the timing may be wrong in the ToneTester.</span>':'';
   $('check').innerHTML='Timing check (firmware rules vs. MIDI): worst note start off by <b>'+c.worstMs+' ms</b>, average '+c.avgMs+' ms. Try a 1/32 grid if the worst value is large.'
-    +(midi.tempoChanges?'<br><span class="warn">This file changes tempo; it is converted at one constant tempo.</span>':'');
+    +dotWarn+(midi.tempoChanges?'<br><span class="warn">This file changes tempo; it is converted at one constant tempo.</span>':'');
 }
 $('file').onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
@@ -179,9 +197,9 @@ $('file').onchange=async e=>{
   $('info').textContent=f.name+': '+midi.tracks.length+' track(s), tempo '+Math.round(midi.bpm)+' BPM';
   const sel=$('track'); sel.innerHTML='<option value="all">All tracks (highest note wins)</option>';
   midi.tracks.forEach((t,i)=>{ if(t.notes.length) sel.innerHTML+='<option value="'+i+'">'+i+': '+(t.name||'(unnamed)').replace(/</g,'&lt;')+' ('+t.notes.length+' notes)</option>'; });
-  $('bpm').value=clampTempo(midi.bpm); refresh();
+  $('bpm').value=clampTempo(midi.bpm); $('maxn').value=0; refresh();
 };
-['track','bpm','grid','shift','drums','maxn'].forEach(i=>$(i).oninput=refresh);
+['track','bpm','grid','shift','drums','maxn','explicit','nodots'].forEach(i=>$(i).oninput=refresh);
 $('copy').onclick=()=>{ $('out').select(); try{document.execCommand('copy');}catch(e){} navigator.clipboard&&navigator.clipboard.writeText($('out').value); };
 function stop(){ if(ctx){ctx.close();ctx=null;} }
 $('stop').onclick=stop;
@@ -189,7 +207,7 @@ $('stop').onclick=stop;
 $('play').onclick=()=>{
   stop(); if(!window._mml)return; ctx=new (window.AudioContext||window.webkitAudioContext)();
   const t0=ctx.currentTime+.1;
-  simulateMml(window._mml.slice(0,LIMIT)).events.forEach(n=>{
+  simulateMml(window._mml).events.forEach(n=>{
     const o=ctx.createOscillator(),g=ctx.createGain(); o.type='square'; o.frequency.value=n.f;
     g.gain.value=.08; o.connect(g); g.connect(ctx.destination); o.start(t0+n.t); o.stop(t0+n.t+n.d);
   });
