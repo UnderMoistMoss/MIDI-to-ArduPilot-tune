@@ -12,14 +12,14 @@ No install, no account and no upload. Everything runs locally in your browser.
 
 | Version | Best for | Download |
 | --- | --- | --- |
-| **HTML page** (`index.html`) | Any computer with a browser, including locked-down work machines. Works offline. | [Download index.html](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/index.html) |
+| **HTML page** (`index.html`) | Any computer with a browser. Works offline. | [Download index.html](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/index.html) |
 | **Python script** (`midi2mml.py`) | Command-line use and batch conversion | [Download midi2mml.py](https://github.com/undermoistmoss/midi-to-ardupilot-tune/raw/main/midi2mml.py) |
 
 If a link doesn't start a download, right-click it and choose **Save link as...**. You can also open the file in the repo and use the download button.
 
 ## Quick start (web page)
 
-1. Open the live page, or open the downloaded `index.html` in Edge, Chrome or Firefox.
+1. Open the live page, or open the downloaded `index.html` and open in Edge, Chrome or Firefox.
 2. Click **Choose a .mid file** and select your MIDI file.
 3. Pick the melody track from the **Track** dropdown.
 4. Click the **ArduPilot ToneTester** link at the top of the page. It opens the tester with your tune already loaded. You can also copy the MML and paste it in yourself.
